@@ -80,3 +80,13 @@
 - 实测 320x240 25fps：解析 125 帧；出画正常；渲染约 12.8fps。
 - 关键坑：原生 fopen 打不开 ArkTS filesDir 虚拟路径 → 传 fd（dup+fdopen）；沙箱文件/目录权限（目录要 770）；SDK 10→11 需卸载重装。
 - 详见 docs/HEVC-SOFTDECODE.md。
+
+## 2026-11-19 M4：播放手势与进度记忆
+
+- 手势：双击（两次 Down 间隔 < 320 ms）暂停/播放；横向拖动 seek；非全屏左侧竖滑亮度、右侧竖滑音量；全屏因画面旋转 90°，改为纵向 seek、横向亮度/音量（上半屏亮度、下半屏音量）。
+- 实现：没有用 PanGesture/GestureEvent——`offsetX`、`fingerList[0].globalX` 首帧会返回 `14875795372` 这类垃圾值，导致跳到 0 或 10 s；改为视频上透明 `Column` 的 `onTouch`，用 `touches[0].windowX/windowY` 手算位移。
+- 提示：`showHint` 显示 900 ms；提示出现时隐藏全屏/铺满按钮，避免按钮文字与提示重叠。
+- 进度记忆：`positions.json` 放在 `filesDir/media`，用 `fs.openSync/writeSync/closeSync` 持久化；`filesDir` 根目录写文件报 `13900012 Permission denied`，`preferences.flush()` 在该应用报 `15500000 Inner error`，故放弃 preferences。
+- 续播：进入播放后读取保存位置，`> 500 ms` 且 `< duration - 800 ms` 时 seek 并提示“从 XX 继续”；`positions.json` 在列表刷新时过滤，不当作媒体。
+- 实测：拖动后写入 `2914.48 ms`，重启提示“从 00:02 继续”；双击在播放中显示“已暂停”并切暂停图标；音量 59%/3%/0%、亮度 15% 提示正常；全屏纵向拖动 seek 到 `3301 ms`，提示 `00:03 / 00:10`。
+- 已知：`audio.setVolume` 在 API 11 已 deprecated；全屏旋转后的手势轴向是否符合直觉仍需人工确认；截图坐标与实际 uinput 坐标存在缩放换算，测试时以 `uitest dumpLayout` 为准。

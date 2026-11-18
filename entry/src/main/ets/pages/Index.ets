@@ -1,4 +1,5 @@
 import media from '@ohos.multimedia.media';
+import audio from '@ohos.multimedia.audio';
 import fs from '@ohos.file.fs';
 import image from '@ohos.multimedia.image';
 import picker from '@ohos.file.picker';
@@ -25,6 +26,11 @@ interface SoftInfo {
   frames: number;
 }
 
+interface PlayPos {
+  name: string;
+  pos: number;
+}
+
 @Entry
 @Component
 struct Index {
@@ -43,6 +49,8 @@ struct Index {
   @State boxW: number = 0;
   @State boxH: number = 0;
   @State fillMode: boolean = true;
+  @State hintText: string = '';
+  @State hintVisible: boolean = false;
   private videoW: number = 0;
   private videoH: number = 0;
   private xc: XComponentController = new XComponentController();
@@ -60,6 +68,19 @@ struct Index {
   private timer: number = -1;
   private session: avSession.AVSession | null = null;
   private bgStarted: boolean = false;
+  private positions: PlayPos[] = [];
+  private hintTimer: number = -1;
+  private volumeLevel: number = 0.5;
+  private brightnessLevel: number = 0.6;
+  private panMode: string = '';
+  private panBasePos: number = 0;
+  private panBaseVolume: number = 0.5;
+  private panBaseBrightness: number = 0.6;
+  private panPreview: number = 0;
+  private touchDownX: number = 0;
+  private touchDownY: number = 0;
+  private touchMoved: boolean = false;
+  private lastTapAt: number = 0;
 
   aboutToAppear(): void {
     try {
@@ -67,6 +88,36 @@ struct Index {
       this.refreshFiles();
     } catch (e) {
       Log.warn('hevc module load failed');
+    }
+    this.loadState();
+  }
+
+  onPageHide(): void {
+    this.savePosition();
+  }
+
+  private statePath(): string {
+    const dir = this.mediaDir();
+    try {
+      fs.mkdirSync(dir);
+    } catch (e) {
+    }
+    return dir + '/positions.json';
+  }
+
+  private async loadState(): Promise<void> {
+    try {
+      const raw = fs.readTextSync(this.statePath());
+      if (raw.length > 2) {
+        this.positions = JSON.parse(raw) as PlayPos[];
+      }
+    } catch (e) {
+      Log.warn('media state load failed');
+    }
+    try {
+      this.volumeLevel = await audio.getAudioManager().getVolume(audio.AudioVolumeType.MEDIA);
+    } catch (e) {
+      Log.warn('volume init failed');
     }
   }
 
@@ -85,7 +136,7 @@ struct Index {
 
   private refreshFiles(): void {
     const d: string = this.mediaDir();
-    this.files = listMedia(d);
+    this.files = listMedia(d).filter((n: string) => n !== 'positions.json');
     this.videoCount = 0;
   }
 
@@ -158,6 +209,7 @@ struct Index {
   }
 
   private closePlayer(): void {
+    this.savePosition();
     this.stopTimer();
     this.stopSoftTimer();
     try {
@@ -417,6 +469,17 @@ struct Index {
         Log.info('video size ' + this.videoW + 'x' + this.videoH);
       }
       this.durationMs = p.duration;
+      const saved = this.savedPosition(name);
+      this.positionMs = 0;
+      if (saved > 500 && saved < this.durationMs - 800) {
+        try {
+          await p.seek(saved);
+          this.positionMs = saved;
+          this.showHint('从 ' + humanMs(saved) + ' 继续');
+        } catch (e) {
+          Log.warn('resume position failed');
+        }
+      }
       await this.ensureSession();
       await p.play();
       await this.ensureBackground();
@@ -461,14 +524,18 @@ struct Index {
       if (p.state === 'playing') {
         await p.pause();
         this.stopTimer();
+        this.savePosition();
+        this.showHint('已暂停');
       } else {
         if (p.state === 'completed' || p.state === 'stopped') {
           await p.seek(0);
+          this.positionMs = 0;
         }
         await this.ensureSession();
         await p.play();
         await this.ensureBackground();
         this.startTimer();
+        this.showHint('播放');
       }
     } catch (e) {
       Log.warn('toggle failed');
@@ -486,6 +553,206 @@ struct Index {
     } catch (e) {
       Log.warn('seek failed');
     }
+  }
+
+  private savedPosition(name: string): number {
+    for (let i = 0; i < this.positions.length; i++) {
+      if (this.positions[i].name === name) {
+        return this.positions[i].pos;
+      }
+    }
+    return 0;
+  }
+
+  private savePosition(override: number = -1): void {
+    const p = this.player;
+    if (this.selected.length === 0) {
+      return;
+    }
+    if (p === null && override < 0) {
+      return;
+    }
+    let pos = override;
+    if (pos < 0) {
+      try {
+        pos = p !== null ? p.currentTime : this.positionMs;
+      } catch (e) {
+        pos = this.positionMs;
+      }
+    }
+    if (this.durationMs > 0 && pos > this.durationMs - 800) {
+      return;
+    }
+    if (pos < 500) {
+      return;
+    }
+    let found = false;
+    for (let i = 0; i < this.positions.length; i++) {
+      if (this.positions[i].name === this.selected) {
+        this.positions[i].pos = pos;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      this.positions.push({ name: this.selected, pos: pos });
+    }
+    this.persistPositions();
+  }
+
+  private persistPositions(): void {
+    let f = -1;
+    try {
+      f = fs.openSync(this.statePath(), fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC).fd;
+      fs.writeSync(f, JSON.stringify(this.positions));
+    } catch (e) {
+      const err = e as BusinessError;
+      Log.warn('position save failed ' + err.code + ' ' + err.message);
+    } finally {
+      if (f >= 0) {
+        fs.closeSync(f);
+      }
+    }
+  }
+
+  private showHint(text: string): void {
+    this.hintText = text;
+    this.hintVisible = true;
+    if (this.hintTimer >= 0) {
+      clearTimeout(this.hintTimer);
+    }
+    this.hintTimer = setTimeout(() => {
+      this.hintVisible = false;
+      this.hintTimer = -1;
+    }, 900);
+  }
+
+  private panSeekSpan(): number {
+    const d = display.getDefaultDisplaySync();
+    return this.fullscreen ? px2vp(d.height) : px2vp(d.width);
+  }
+
+  private panLevelSpan(): number {
+    const d = display.getDefaultDisplaySync();
+    return this.fullscreen ? px2vp(d.width) : px2vp(d.height) / 2;
+  }
+
+  private startPan(): void {
+    this.panMode = '';
+    this.panBasePos = this.positionMs;
+    this.panBaseVolume = this.volumeLevel;
+    this.panBaseBrightness = this.brightnessLevel;
+    this.panPreview = this.positionMs;
+  }
+
+  private isLeftTouch(): boolean {
+    const d = display.getDefaultDisplaySync();
+    if (this.fullscreen) {
+      return this.touchDownY < px2vp(d.height) / 2;
+    }
+    return this.touchDownX < px2vp(d.width) / 2;
+  }
+
+  private updatePan(dx: number, dy: number): void {
+    const sx = Math.abs(this.fullscreen ? dy : dx);
+    const sy = Math.abs(this.fullscreen ? dx : dy);
+    if (this.panMode.length === 0) {
+      if (sx < 4 && sy < 4) {
+        return;
+      }
+      if (sx > sy) {
+        this.panMode = 'seek';
+      } else {
+        this.panMode = this.isLeftTouch() ? 'brightness' : 'volume';
+      }
+    }
+    if (this.panMode === 'seek') {
+      const span = this.panSeekSpan();
+      const delta = this.fullscreen ? dy : dx;
+      const target = this.panBasePos + delta * this.durationMs / span;
+      this.panPreview = Math.max(0, Math.min(this.durationMs, target));
+      this.showHint(humanMs(this.panPreview) + ' / ' + humanMs(this.durationMs));
+    } else {
+      const span = this.panLevelSpan();
+      const delta = -(this.fullscreen ? dx : dy) / span;
+      if (this.panMode === 'volume') {
+        this.setVolumeLevel(this.panBaseVolume + delta);
+      } else {
+        this.setBrightnessLevel(this.panBaseBrightness + delta);
+      }
+    }
+  }
+
+  private onTouchEvent(e: TouchEvent): void {
+    if (e.touches.length === 0) {
+      return;
+    }
+    const x = e.touches[0].windowX;
+    const y = e.touches[0].windowY;
+    if (e.type === TouchType.Down) {
+      this.touchDownX = x;
+      this.touchDownY = y;
+      this.touchMoved = false;
+      this.startPan();
+    } else if (e.type === TouchType.Move) {
+      const dx = x - this.touchDownX;
+      const dy = y - this.touchDownY;
+      if (!this.touchMoved && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+        this.touchMoved = true;
+      }
+      if (this.touchMoved) {
+        this.updatePan(dx, dy);
+      }
+    } else if (e.type === TouchType.Up) {
+      if (this.touchMoved) {
+        this.endPan();
+      } else {
+        const now = Date.now();
+        if (now - this.lastTapAt < 320) {
+          this.lastTapAt = 0;
+          this.showHint(this.playState === 'playing' ? '暂停' : '播放');
+          this.toggle();
+        } else {
+          this.lastTapAt = now;
+        }
+      }
+      this.touchMoved = false;
+    }
+  }
+
+  private async endPan(): Promise<void> {
+    const mode = this.panMode;
+    this.panMode = '';
+    if (mode === 'seek' && this.durationMs > 0) {
+      await this.seekTo(this.panPreview);
+      this.savePosition(this.panPreview);
+    } else if (mode.length > 0) {
+      this.savePosition();
+    }
+  }
+
+  private async setVolumeLevel(level: number): Promise<void> {
+    const v = Math.max(0, Math.min(1, level));
+    this.volumeLevel = v;
+    try {
+      await audio.getAudioManager().setVolume(audio.AudioVolumeType.MEDIA, v);
+    } catch (e) {
+      Log.warn('volume set failed');
+    }
+    this.showHint('音量 ' + Math.round(v * 100) + '%');
+  }
+
+  private async setBrightnessLevel(level: number): Promise<void> {
+    const v = Math.max(0.05, Math.min(1, level));
+    this.brightnessLevel = v;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const win = await window.getLastWindow(ctx);
+      await win.setWindowBrightness(v);
+    } catch (e) {
+      Log.warn('brightness set failed');
+    }
+    this.showHint('亮度 ' + Math.round(v * 100) + '%');
   }
 
   private indexOfSelected(): number {
@@ -630,7 +897,14 @@ struct Index {
           .borderRadius(this.fullscreen ? 0 : 12)
           .clip(true)
 
-          if (this.fullscreen) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .onTouch((event: TouchEvent) => {
+              this.onTouchEvent(event);
+            })
+
+          if (this.fullscreen && !this.hintVisible) {
             Row({ space: 8 }) {
               Button(this.fillMode ? '完整画面' : '铺满')
                 .fontSize(12)
@@ -652,7 +926,7 @@ struct Index {
             .borderRadius(12)
             .align(Alignment.BottomEnd)
             .margin({ right: 14, bottom: 20 })
-          } else {
+          } else if (!this.hintVisible) {
             Row({ space: 8 }) {
               Button(this.fillMode ? '全屏:铺满' : '全屏:完整')
                 .fontSize(11)
@@ -671,6 +945,17 @@ struct Index {
             }
             .align(Alignment.TopEnd)
             .margin({ top: 8, right: 8 })
+          }
+
+          if (this.hintVisible) {
+            Text(this.hintText)
+              .fontSize(16)
+              .fontColor('#FFFFFF')
+              .backgroundColor('#B3000000')
+              .padding({ left: 18, right: 18, top: 10, bottom: 10 })
+              .borderRadius(10)
+              .align(Alignment.Center)
+              .hitTestBehavior(HitTestMode.None)
           }
         }
         .width('100%')
