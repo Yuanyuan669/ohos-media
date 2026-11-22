@@ -1,7 +1,7 @@
 # ohos-media DEVLOG
 
 > 目的：记录设计决策、踩坑与当前状态，上下文压缩后仍能续接。
-> 相关：`D:\ohos-device\docs\APP-ROADMAP.md`、`docs/research/VERIFY-MEDIA-M0.md`
+> 相关：`ohos-device/docs/APP-ROADMAP.md`、`docs/research/VERIFY-MEDIA-M0.md`
 
 ## 2026-11-17 M0：可行性验证
 
