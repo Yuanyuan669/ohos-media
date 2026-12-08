@@ -51,6 +51,8 @@ struct Index {
   @State fillMode: boolean = true;
   @State hintText: string = '';
   @State hintVisible: boolean = false;
+  @State showCtl: boolean = true;
+  private ctlTimer: number = -1;
   private videoW: number = 0;
   private videoH: number = 0;
   private xc: XComponentController = new XComponentController();
@@ -381,6 +383,20 @@ struct Index {
       Log.warn('fullscreen failed ' + JSON.stringify(e));
       this.fullscreen = on;
     }
+    if (on) {
+      this.pokeControls();
+    } else {
+      clearTimeout(this.ctlTimer);
+      this.showCtl = true;
+    }
+  }
+
+  private pokeControls(): void {
+    this.showCtl = true;
+    clearTimeout(this.ctlTimer);
+    this.ctlTimer = setTimeout(() => {
+      this.showCtl = false;
+    }, 2500);
   }
 
   private async loadAndPlay(name: string): Promise<void> {
@@ -714,6 +730,14 @@ struct Index {
           this.toggle();
         } else {
           this.lastTapAt = now;
+          if (this.fullscreen) {
+            if (this.showCtl) {
+              clearTimeout(this.ctlTimer);
+              this.showCtl = false;
+            } else {
+              this.pokeControls();
+            }
+          }
         }
       }
       this.touchMoved = false;
@@ -904,47 +928,60 @@ struct Index {
               this.onTouchEvent(event);
             })
 
-          if (this.fullscreen && !this.hintVisible) {
-            Row({ space: 8 }) {
-              Button(this.fillMode ? '完整画面' : '铺满')
-                .fontSize(12)
-                .height(38)
-                .backgroundColor('#CC223047')
-                .onClick(() => {
-                  this.toggleFill();
-                })
-              Button('退出全屏')
-                .fontSize(12)
-                .height(38)
-                .backgroundColor('#CC223047')
-                .onClick(() => {
-                  this.setFullscreen(false);
-                })
+          if (this.fullscreen && this.showCtl && !this.hintVisible) {
+            Row() {
+              Row({ space: 8 }) {
+                Button(this.fillMode ? '完整画面' : '铺满')
+                  .fontSize(12)
+                  .height(38)
+                  .backgroundColor('#CC223047')
+                  .onClick(() => {
+                    this.toggleFill();
+                    this.pokeControls();
+                  })
+                Button('退出全屏')
+                  .fontSize(12)
+                  .height(38)
+                  .backgroundColor('#CC223047')
+                  .onClick(() => {
+                    this.setFullscreen(false);
+                  })
+              }
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .backgroundColor('#66000000')
+              .borderRadius(12)
             }
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            .backgroundColor('#66000000')
-            .borderRadius(12)
-            .align(Alignment.BottomEnd)
-            .margin({ right: 14, bottom: 20 })
-          } else if (!this.hintVisible) {
-            Row({ space: 8 }) {
-              Button(this.fillMode ? '全屏:铺满' : '全屏:完整')
-                .fontSize(11)
-                .height(34)
-                .backgroundColor('#B3223047')
-                .onClick(() => {
-                  this.fillMode = !this.fillMode;
-                })
-              Button('全屏')
-                .fontSize(11)
-                .height(34)
-                .backgroundColor('#B3223047')
-                .onClick(() => {
-                  this.setFullscreen(true);
-                })
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.End)
+            .alignItems(VerticalAlign.Bottom)
+            .padding({ right: 14, bottom: 20 })
+            .hitTestBehavior(HitTestMode.Transparent)
+          } else if (!this.fullscreen && !this.hintVisible) {
+            Row() {
+              Row({ space: 8 }) {
+                Button(this.fillMode ? '全屏:铺满' : '全屏:完整')
+                  .fontSize(11)
+                  .height(34)
+                  .backgroundColor('#B3223047')
+                  .onClick(() => {
+                    this.fillMode = !this.fillMode;
+                  })
+                Button('全屏')
+                  .fontSize(11)
+                  .height(34)
+                  .backgroundColor('#B3223047')
+                  .onClick(() => {
+                    this.setFullscreen(true);
+                  })
+              }
             }
-            .align(Alignment.TopEnd)
-            .margin({ top: 8, right: 8 })
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.End)
+            .alignItems(VerticalAlign.Top)
+            .padding({ top: 8, right: 8 })
+            .hitTestBehavior(HitTestMode.Transparent)
           }
 
           if (this.hintVisible) {
